@@ -32,6 +32,7 @@ from noor_client import NoorClient, NoorError, TokenExpired, load_env
 GRID_VOLTAGE_IDS = [11480, 11481]  # aPhaseGridVoltage, bPhaseGridVoltage
 GRID_ON_VOLTS = 50.0
 STALE_MINUTES = 30
+TOKEN_FAILS = 3  # comprobaciones seguidas con token rechazado antes de avisar
 
 
 def env(name: str, default: str | None = None) -> str:
@@ -134,18 +135,28 @@ def check(dry_run: bool) -> int:
     try:
         rt = c.realtime_raw(sn)
         pts = grid_series(c, sn, now.date())
-    except TokenExpired:
-        if not state.get("token_alert"):
+    except TokenExpired as e:
+        # NOOR a veces devuelve "token expired" de forma pasajera: solo avisamos
+        # si falla TOKEN_FAILS veces seguidas (~15 min).
+        state["token_fails"] = int(state.get("token_fails") or 0) + 1
+        print(f"Token rechazado ({state['token_fails']}/{TOKEN_FAILS}): {e}")
+        if state["token_fails"] >= TOKEN_FAILS and not state.get("token_alert"):
             notify("⚠️ Vigilante de luz detenido",
-                   "El token de NOOR caducó. Hay que capturar uno nuevo y actualizar el secret NOOR_TOKEN.",
+                   "NOOR rechaza el token desde hace ~15 min. Si no se arregla solo, "
+                   "hay que capturar uno nuevo y actualizar el secret NOOR_TOKEN.",
                    priority=4, tags=["warning"], dry_run=dry_run)
             state["token_alert"] = True
-            save_state(state_path, state)
+        save_state(state_path, state)
         return 0
     except NoorError as e:
         print(f"API no disponible: {e} (se reintentará en la próxima ejecución)")
         return 0
+    if state.get("token_alert"):
+        notify("✅ Vigilante de luz funcionando de nuevo",
+               "NOOR vuelve a aceptar el token; los avisos siguen activos.",
+               priority=3, tags=["white_check_mark"], dry_run=dry_run)
     state["token_alert"] = False
+    state["token_fails"] = 0
 
     # ¿El inversor está reportando?
     last_update = parse_local(rt.get("lastUpdateTime") or "1970-01-01 00:00:00", tz)
@@ -192,7 +203,7 @@ def check(dry_run: bool) -> int:
             dur = f" Duró {fmt_duration((parse_local(since, tz) - parse_local(start, tz)).total_seconds() / 60)}."
         notify("💡 Volvió la luz",
                f"Corriente de la calle desde las {since[-5:]}.{dur}{snap}",
-               priority=4, tags=["bulb"], dry_run=dry_run)
+               priority=5, tags=["bulb"], dry_run=dry_run)
 
     if not on and soc is not None and int(soc) <= low_soc and not state.get("low_soc_alert"):
         notify("🔋 Batería baja durante el apagón",
@@ -222,7 +233,7 @@ def main() -> int:
             msg += snapshot(NoorClient(env("NOOR_TOKEN")).realtime_raw(env("NOOR_SN")))
         except NoorError as e:
             msg += f"\n(No pude leer los datos actuales: {e})"
-        notify("✅ Prueba del vigilante de luz", msg,
+        notify("✅ Prueba del vigilante de luz", msg, priority=5,
                tags=["white_check_mark"], dry_run=a.dry_run)
         return 0
     return check(a.dry_run)
