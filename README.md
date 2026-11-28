@@ -1,6 +1,6 @@
 # Vigilante de luz (WeCo / NOOR)
 
-Avisa al móvil (vía [ntfy](https://ntfy.sh)) cuando se va o vuelve la corriente de la calle,
+Avisa al móvil (vía [ntfy](https://ntfy.sh) y, opcionalmente, [Pushover](https://pushover.net) con alertas críticas) cuando se va o vuelve la corriente de la calle,
 usando los datos que un inversor WeCo envía a la nube de la app NOOR.
 
 - Señal: voltaje de red (fases A/B) de la gráfica de NOOR; < 50 V = sin luz.
@@ -9,7 +9,7 @@ usando los datos que un inversor WeCo envía a la nube de la app NOOR.
 - Corre en GitHub Actions cada ~5 min; el estado entre ejecuciones se guarda en la caché de Actions.
 
 ## Configuración
-Secrets del repo: `NOOR_TOKEN`, `NOOR_SN`, `NTFY_TOPIC`. En el iPhone: app **ntfy** → suscribirse al mismo tema.
+Secrets del repo: `NOOR_TOKEN`, `NOOR_SN`, `NTFY_TOPIC` y, opcional, `PUSHOVER_USER` + `PUSHOVER_TOKEN`. En el iPhone: app **ntfy** → suscribirse al mismo tema.
 
 Prueba: Actions → *Vigilante de luz* → *Run workflow* con "test" marcado.
 

@@ -33,6 +33,8 @@ jobs:
           NOOR_TOKEN: ${{ secrets.NOOR_TOKEN }}
           NOOR_SN: ${{ secrets.NOOR_SN }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PUSHOVER_USER: ${{ secrets.PUSHOVER_USER }}
+          PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
         run: |
           sha_before=$(sha256sum state.json 2>/dev/null || true)
           if [ "${{ inputs.test }}" = "true" ]; then python3 monitor.py --test; fi

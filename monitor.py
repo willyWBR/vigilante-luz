@@ -7,6 +7,8 @@ Variables de entorno (o .env):
     NOOR_SN      número de serie del inversor
     NTFY_TOPIC   tema de ntfy al que estás suscrito en el iPhone
     NTFY_SERVER  opcional, por defecto https://ntfy.sh
+    PUSHOVER_USER, PUSHOVER_TOKEN  opcionales: también envía por Pushover
+                 (alertas críticas en iOS para los avisos de prioridad máxima)
     LOW_SOC      opcional, % de batería para avisar durante un apagón (defecto 30)
     TZ_NAME      opcional, zona horaria de la planta (defecto America/Santo_Domingo)
     STATE_FILE   opcional, defecto state.json
@@ -23,6 +25,7 @@ import datetime as dt
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -44,19 +47,54 @@ def env(name: str, default: str | None = None) -> str:
 
 # ---------- notificaciones ----------
 
-def notify(title: str, message: str, *, priority: int = 3, tags: list[str] | None = None,
-           dry_run: bool = False) -> None:
-    print(f"🔔 {title} — {message}")
-    if dry_run:
-        return
+# Prioridad ntfy (1-5) -> Pushover (-2..2). 2 = emergencia: alerta crítica en iOS
+# (si está activada en Pushover) y se repite cada PUSHOVER_RETRY s hasta que la confirmes.
+PUSHOVER_PRIORITY = {1: -1, 2: -1, 3: 0, 4: 1, 5: 2}
+PUSHOVER_RETRY = 60      # segundos entre repeticiones (mínimo 30)
+PUSHOVER_EXPIRE = 1800   # deja de repetir a los 30 min
+
+
+def _send_ntfy(title: str, message: str, priority: int, tags: list[str]) -> None:
     body = {"topic": env("NTFY_TOPIC"), "title": title, "message": message,
-            "priority": priority, "tags": tags or []}
+            "priority": priority, "tags": tags}
     req = urllib.request.Request(
         os.environ.get("NTFY_SERVER", "https://ntfy.sh"),
         data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=15) as r:
         r.read()
+
+
+def _send_pushover(title: str, message: str, p: int) -> None:
+    form = {"token": os.environ["PUSHOVER_TOKEN"], "user": os.environ["PUSHOVER_USER"],
+            "title": title, "message": message, "priority": p}
+    if p == 2:
+        form.update(retry=PUSHOVER_RETRY, expire=PUSHOVER_EXPIRE)
+    req = urllib.request.Request("https://api.pushover.net/1/messages.json",
+                                 data=urllib.parse.urlencode(form).encode(), method="POST")
+    with urllib.request.urlopen(req, timeout=15) as r:
+        r.read()
+
+
+def notify(title: str, message: str, *, priority: int = 3, tags: list[str] | None = None,
+           pushover_priority: int | None = None, dry_run: bool = False) -> None:
+    """Envía a ntfy y, si está configurado, a Pushover. Si un canal falla, sigue con el otro."""
+    print(f"🔔 {title} — {message}")
+    if dry_run:
+        return
+    channels = [("ntfy", lambda: _send_ntfy(title, message, priority, tags or []))]
+    if os.environ.get("PUSHOVER_USER") and os.environ.get("PUSHOVER_TOKEN"):
+        pp = pushover_priority if pushover_priority is not None else PUSHOVER_PRIORITY.get(priority, 0)
+        channels.append(("pushover", lambda: _send_pushover(title, message, pp)))
+    errors = []
+    for name, send in channels:
+        try:
+            send()
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {e}")
+            print(f"Error enviando por {name}: {e}", file=sys.stderr)
+    if len(errors) == len(channels):
+        raise RuntimeError("No se pudo enviar por ningún canal: " + "; ".join(errors))
 
 
 # ---------- estado entre ejecuciones ----------
@@ -203,7 +241,8 @@ def check(dry_run: bool) -> int:
             dur = f" Duró {fmt_duration((parse_local(since, tz) - parse_local(start, tz)).total_seconds() / 60)}."
         notify("💡 Volvió la luz",
                f"Corriente de la calle desde las {since[-5:]}.{dur}{snap}",
-               priority=5, tags=["bulb"], dry_run=dry_run)
+               priority=5, tags=["bulb"], pushover_priority=1,  # crítica en iOS si activas "high"
+               dry_run=dry_run)
 
     if not on and soc is not None and int(soc) <= low_soc and not state.get("low_soc_alert"):
         notify("🔋 Batería baja durante el apagón",
