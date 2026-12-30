@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 from noor_client import NoorClient, NoorError, TokenExpired, load_env
 
 GRID_VOLTAGE_IDS = [11480, 11481]  # aPhaseGridVoltage, bPhaseGridVoltage
+HOUSE_IDS = [11463, 11464, 22912]  # aPhaseLoadVoltage, bPhaseLoadVoltage, allLoadPower
 GRID_ON_VOLTS = 50.0
 STALE_MINUTES = 30
 TOKEN_FAILS = 3  # comprobaciones seguidas con token rechazado antes de avisar
@@ -116,7 +117,7 @@ def grid_series(c: NoorClient, sn: str, today: dt.date) -> list[dict]:
     """Puntos (cada 5 min) con voltaje de red, de ayer y hoy, sin los vacíos."""
     pts: list[dict] = []
     for day in (today - dt.timedelta(days=1), today):
-        for p in c.chart(sn, GRID_VOLTAGE_IDS, day) or []:
+        for p in c.chart(sn, GRID_VOLTAGE_IDS + HOUSE_IDS, day) or []:
             if p.get("aPhaseGridVoltage") is not None and p.get("bPhaseGridVoltage") is not None:
                 pts.append(p)
     return pts
@@ -142,6 +143,62 @@ def transition_time(pts: list[dict], on: bool) -> str:
             break
         t = p["time"]
     return t
+
+
+def house_cuts(pts: list[dict]) -> list[dict]:
+    """Cortes de la salida del inversor a la casa: inicio, fin (None si sigue),
+    fases sin voltaje, si había luz de la calle y consumo en la lectura anterior."""
+    cuts: list[dict] = []
+    prev = None
+    for p in pts:
+        if p.get("aPhaseLoadVoltage") is None or p.get("bPhaseLoadVoltage") is None:
+            continue
+        missing = [name for name, key in (("A", "aPhaseLoadVoltage"), ("B", "bPhaseLoadVoltage"))
+                   if float(p[key]) <= GRID_ON_VOLTS]
+        is_open = bool(cuts) and cuts[-1]["end"] is None
+        if missing and not is_open:
+            cuts.append({"start": p["time"], "end": None, "missing": missing, "grid": is_on(p),
+                         "load": prev.get("allLoadPower") if prev else None})
+        elif not missing and is_open:
+            cuts[-1]["end"] = p["time"]
+        prev = p
+    return cuts
+
+
+def check_house(pts: list[dict], state: dict, snap: str, tz: ZoneInfo, dry_run: bool) -> None:
+    """Avisa de cada corte en la casa una vez, aunque ya haya terminado, y de la vuelta."""
+    cuts = house_cuts(pts)
+    first_run = "house_alerted" not in state
+    alerted = set(state.get("house_alerted") or [])
+    for cut in cuts:
+        start, end = cut["start"], cut["end"]
+        dur = ""
+        if end:
+            minutes = (parse_local(end, tz) - parse_local(start, tz)).total_seconds() / 60
+            dur = f" Duró unos {fmt_duration(minutes)} (hay una lectura cada 5 min)."
+        if start not in alerted:
+            if not first_run:
+                what = "la casa" if len(cut["missing"]) == 2 else f"la fase {cut['missing'][0]} de la casa"
+                grid = "Sí hay luz de la calle" if cut["grid"] else "Tampoco hay luz de la calle"
+                if end:
+                    grid = grid.replace("hay", "había")
+                load = f" Consumo antes del corte: {float(cut['load']):.1f} kW." if cut["load"] is not None else ""
+                if end:
+                    notify("🏠 Hubo un corte en la casa",
+                           f"El inversor dejó sin corriente {what} a las {start[-5:]} y ya volvió "
+                           f"(lectura de las {end[-5:]}). {grid}.{load}{snap}",
+                           priority=5, tags=["house"], pushover_priority=1, dry_run=dry_run)
+                else:
+                    notify("🏠 La casa se quedó sin corriente",
+                           f"El inversor no da corriente a {what} desde las {start[-5:]}. {grid}.{load}{snap}",
+                           priority=5, tags=["house", "warning"], dry_run=dry_run)
+            alerted.add(start)
+        elif end and state.get("house_open") == start:
+            notify("🏠 Volvió la corriente a la casa",
+                   f"El inversor alimenta la casa de nuevo desde las {end[-5:]}.{dur}{snap}",
+                   priority=5, tags=["house"], pushover_priority=1, dry_run=dry_run)
+    state["house_open"] = cuts[-1]["start"] if cuts and cuts[-1]["end"] is None else None
+    state["house_alerted"] = sorted(alerted & {cut["start"] for cut in cuts})
 
 
 def fmt_duration(minutes: float) -> str:
@@ -265,6 +322,8 @@ def check(dry_run: bool) -> int:
         state["low_soc_alert"] = True
     if on:
         state["low_soc_alert"] = False
+
+    check_house(pts, state, snap, tz, dry_run)
 
     if prev != ("on" if on else "off"):
         state["since"] = since

@@ -4,7 +4,7 @@ Avisa al móvil (vía [ntfy](https://ntfy.sh) y, opcionalmente, [Pushover](https
 usando los datos que un inversor WeCo envía a la nube de la app NOOR.
 
 - Señal: voltaje de red (fases A/B) de la gráfica de NOOR; < 50 V en cualquiera de las dos = sin luz.
-- Avisos: se fue la luz · volvió la luz (con duración) · batería baja durante el apagón ·
+- Avisos: corte de la salida del inversor a la casa (aunque haya luz en la calle) · se fue la luz · volvió la luz (con duración) · batería baja durante el apagón ·
   inversor sin conexión · token caducado.
 - Corre en GitHub Actions cada ~5 min; el estado entre ejecuciones se guarda en la caché de Actions.
 
