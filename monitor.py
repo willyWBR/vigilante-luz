@@ -117,13 +117,21 @@ def grid_series(c: NoorClient, sn: str, today: dt.date) -> list[dict]:
     pts: list[dict] = []
     for day in (today - dt.timedelta(days=1), today):
         for p in c.chart(sn, GRID_VOLTAGE_IDS, day) or []:
-            if p.get("aPhaseGridVoltage") is not None or p.get("bPhaseGridVoltage") is not None:
+            if p.get("aPhaseGridVoltage") is not None and p.get("bPhaseGridVoltage") is not None:
                 pts.append(p)
     return pts
 
 
+def missing_phases(p: dict) -> list[str]:
+    """Fases de la calle sin voltaje: [], ["A"], ["B"] o ["A", "B"]."""
+    return [name for name, key in (("A", "aPhaseGridVoltage"), ("B", "bPhaseGridVoltage"))
+            if float(p.get(key) or 0) <= GRID_ON_VOLTS]
+
+
 def is_on(p: dict) -> bool:
-    return max(float(p.get("aPhaseGridVoltage") or 0), float(p.get("bPhaseGridVoltage") or 0)) > GRID_ON_VOLTS
+    """Hay luz solo si están las dos fases: si falta una, el inversor se desconecta
+    de la calle y la casa funciona con la batería."""
+    return not missing_phases(p)
 
 
 def transition_time(pts: list[dict], on: bool) -> str:
@@ -231,8 +239,14 @@ def check(dry_run: bool) -> int:
     if prev is None:
         print("Primera ejecución: guardo el estado sin avisar.")
     elif prev == "on" and not on:
-        notify("⚡ Se fue la luz",
-               f"Sin corriente de la calle desde las {since[-5:]}.{snap}",
+        missing = missing_phases(pts[-1])
+        if len(missing) == 1:
+            title = "⚡ Falta una fase de la calle"
+            text = f"Sin fase {missing[0]} desde las {since[-5:]}. La casa funciona con la batería."
+        else:
+            title = "⚡ Se fue la luz"
+            text = f"Sin corriente de la calle desde las {since[-5:]}."
+        notify(title, text + snap,
                priority=5, tags=["warning", "electric_plug"], dry_run=dry_run)
     elif prev == "off" and on:
         start = state.get("since")
